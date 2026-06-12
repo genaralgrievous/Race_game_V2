@@ -1,0 +1,379 @@
+using System;
+using UnityEngine;
+
+namespace RaceGame
+{
+    /// <summary>
+    /// Arcade kart physics + the drift / mini-turbo skill loop — the mechanical heart
+    /// of the game and the first system worth prototyping.
+    ///
+    /// Feel comes from a few deliberate choices:
+    ///  * Forward speed is an explicit scalar with an immediate accel curve, not organic
+    ///    force accumulation.
+    ///  * Each physics step the velocity is rebuilt from (forward * speed) plus a damped
+    ///    sideways remainder. High "grip" kills the sideways part fast; a drift lowers
+    ///    grip so the kart slides through the corner.
+    ///  * We seed from the Rigidbody's post-collision velocity, so wall/kart contacts
+    ///    inject a sideways "bump" that grip then bleeds off — a momentum penalty, not a
+    ///    spin-out.
+    ///
+    /// Drift loop: hop (R) -> while still holding R, steer past a threshold to commit to a
+    /// drift -> hold to build charge through Blue/Orange/Purple tiers -> release R to fire
+    /// a mini-turbo whose speed and duration scale with the tier reached.
+    /// </summary>
+    [RequireComponent(typeof(Rigidbody))]
+    public class KartController : MonoBehaviour
+    {
+        public enum DriftPhase { None, Drifting }
+
+        [Header("Tuning")]
+        public KartStats stats;
+
+        [Tooltip("Engine class scalar (50/100/150/200cc). Multiplies max speed & accel.")]
+        public float SpeedClassMultiplier = 1f;
+
+        [Header("Ground / ride")]
+        public LayerMask groundMask = ~0;
+        [Tooltip("How far below the kart's origin we probe for ground.")]
+        public float groundProbeDistance = 2f;
+        public float groundProbeRadius = 0.35f;
+        [Tooltip("Resting height of the kart's origin above the ground contact point.")]
+        public float rideHeight = 0.35f;
+
+        // ---- Input source (any IKartInput: human, AI, ghost replay) ----
+        IKartInput _input;
+
+        // ---- Cached / runtime ----
+        Rigidbody _rb;
+        float _forwardSpeed;          // signed scalar speed along facing
+        float _verticalVel;           // managed vertical velocity (hop + gravity + ground-stick)
+        bool _grounded;               // is there ground within probe range below us
+        float _groundContactY;
+        Vector3 _groundNormal = Vector3.up;
+        bool _airborne;               // true from a hop until we land
+        bool _justLanded;
+
+        DriftPhase _phase = DriftPhase.None;
+        bool _driftArmed;             // hopped & still holding R: a steer will start the drift
+        int _driftDir;                // -1 / +1, locked at drift start
+        float _driftCharge;           // seconds held in current drift
+        int _driftTier;               // 0 = none, 1..N = tier index
+
+        float _boostTimer;
+        float _boostSpeed;
+        float _hitTimer;               // >0 while spun out by a hazard (banana/shell)
+        float _zoneSurface = 1f;       // off-road volumes (SurfaceZone) via SetSurfaceMultiplier
+        float _groundSurface = 1f;     // off-road detected under the wheels (OffRoadSurface marker)
+
+        bool _prevDriftHeld;
+        float _collisionSpeedScrub;   // queued forward-speed loss from a collision
+
+        // ---- Events for VFX / UI / audio / AI (decoupled, fire-and-forget) ----
+        public event Action OnHop;
+        public event Action<bool> OnDriftStateChanged;   // entered / exited drift
+        public event Action<int> OnDriftTierChanged;     // 0..N
+        public event Action<int> OnMiniTurbo;            // tier index that fired
+        public event Action OnHit;                       // spun out by a hazard
+
+        // ---- Read-only state for everything else to query ----
+        public float Speed => _forwardSpeed;
+        public float NormalizedSpeed => stats != null
+            ? Mathf.Clamp01(_forwardSpeed / (stats.maxSpeed * Mathf.Max(0.01f, SpeedClassMultiplier)))
+            : 0f;
+        public bool IsGrounded => _grounded && !_airborne;
+        public bool IsDrifting => _phase == DriftPhase.Drifting;
+        public int DriftTier => _driftTier;
+        public bool IsBoosting => _boostTimer > 0f;
+        public float LastSteer { get; private set; } // last frame's steer input, for wheel visuals
+        public bool ItemHeldInput { get; private set; } // last frame's item button, for the item holder
+        public bool IsStunned => _hitTimer > 0f;
+
+        void Awake()
+        {
+            _rb = GetComponent<Rigidbody>();
+            _rb.interpolation = RigidbodyInterpolation.Interpolate;
+            _rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+            _rb.constraints = RigidbodyConstraints.FreezeRotation; // we drive yaw ourselves
+            _rb.useGravity = false;                                // manual gravity (hops, anti-grav later)
+            _input = GetComponent<IKartInput>() as IKartInput;
+        }
+
+        /// <summary>Lets a spawner inject a non-MonoBehaviour input (AI, ghost replay).</summary>
+        public void SetInput(IKartInput input) => _input = input;
+
+        void FixedUpdate()
+        {
+            if (stats == null) return;
+            float dt = Time.fixedDeltaTime;
+
+            KartInputState k = _input != null ? _input.Read() : default;
+            LastSteer = k.Steer;
+            ItemHeldInput = k.ItemHeld;
+            if (_hitTimer > 0f) _hitTimer -= dt;
+            bool driftPressed = k.DriftHeld && !_prevDriftHeld;
+            bool driftReleased = !k.DriftHeld && _prevDriftHeld;
+
+            GroundCheck();
+            TryHop(k, driftPressed);
+            UpdateVertical(dt);
+            ResolveDrift(k, driftReleased, dt);
+            UpdateForwardSpeed(k, dt);
+            ApplySteering(k, dt);
+            ComposeVelocity();
+
+            _prevDriftHeld = k.DriftHeld;
+        }
+
+        // ----------------------------------------------------------------------
+
+        void GroundCheck()
+        {
+            Vector3 origin = _rb.position + Vector3.up * 0.1f;
+            if (Physics.SphereCast(origin, groundProbeRadius, Vector3.down,
+                    out RaycastHit hit, groundProbeDistance, groundMask, QueryTriggerInteraction.Ignore))
+            {
+                _grounded = true;
+                _groundContactY = hit.point.y;
+                _groundNormal = hit.normal;
+                var off = hit.collider.GetComponentInParent<OffRoadSurface>();
+                _groundSurface = off != null ? off.GetMultiplier(stats) : 1f;
+            }
+            else
+            {
+                _grounded = false;
+                _groundNormal = Vector3.up;
+                _groundSurface = 1f;
+            }
+        }
+
+        void TryHop(KartInputState k, bool driftPressed)
+        {
+            if (driftPressed && !_airborne && _grounded && _forwardSpeed > 1f && _hitTimer <= 0f)
+            {
+                _verticalVel = stats.hopForce;
+                _airborne = true;
+                _driftArmed = true; // holding R through the hop arms a drift
+                OnHop?.Invoke();
+            }
+        }
+
+        void UpdateVertical(float dt)
+        {
+            _justLanded = false;
+            float targetY = _groundContactY + rideHeight;
+
+            if (_airborne)
+            {
+                _verticalVel -= stats.gravity * dt;
+                float nextY = _rb.position.y + _verticalVel * dt;
+                if (_verticalVel <= 0f && _grounded && nextY <= targetY)
+                {
+                    _airborne = false;
+                    _justLanded = true;
+                }
+            }
+
+            if (!_airborne)
+            {
+                if (_grounded)
+                {
+                    // Stick to ride height (also lets the kart follow gentle slopes).
+                    _verticalVel = Mathf.Clamp((targetY - _rb.position.y) / dt, -6f, 6f);
+                }
+                else
+                {
+                    // Drove off an edge with no ground beneath: fall.
+                    _verticalVel -= stats.gravity * dt;
+                }
+            }
+        }
+
+        void ResolveDrift(KartInputState k, bool driftReleased, float dt)
+        {
+            // Spun out: no drifting.
+            if (_hitTimer > 0f)
+            {
+                if (_phase == DriftPhase.Drifting) EndDrift(applyBoost: false);
+                _driftArmed = false;
+                return;
+            }
+
+            // Disarm / end on release.
+            if (driftReleased)
+            {
+                if (_phase == DriftPhase.Drifting) EndDrift(applyBoost: true);
+                _driftArmed = false;
+            }
+
+            // Commit to a drift: armed, grounded, holding R, steering, moving.
+            if (_driftArmed && _phase == DriftPhase.None && IsGrounded && k.DriftHeld
+                && Mathf.Abs(k.Steer) >= stats.minSteerToDrift && _forwardSpeed > 2f)
+            {
+                _phase = DriftPhase.Drifting;
+                _driftDir = (int)Mathf.Sign(k.Steer);
+                _driftCharge = 0f;
+                SetDriftTier(0);
+                OnDriftStateChanged?.Invoke(true);
+            }
+
+            // Build charge while drifting; releasing throttle also ends it.
+            if (_phase == DriftPhase.Drifting)
+            {
+                _driftCharge += dt;
+                int tier = TierForCharge(_driftCharge);
+                if (tier != _driftTier) SetDriftTier(tier);
+                if (k.Throttle <= 0.01f) EndDrift(applyBoost: true);
+            }
+        }
+
+        int TierForCharge(float charge)
+        {
+            int tier = 0;
+            var tiers = stats.miniTurboTiers;
+            for (int i = 0; i < tiers.Length; i++)
+                if (charge >= tiers[i].chargeTime) tier = i + 1;
+            return tier;
+        }
+
+        void SetDriftTier(int tier)
+        {
+            _driftTier = tier;
+            OnDriftTierChanged?.Invoke(tier);
+        }
+
+        void EndDrift(bool applyBoost)
+        {
+            if (applyBoost && _driftTier > 0)
+            {
+                MiniTurboTier t = stats.miniTurboTiers[_driftTier - 1];
+                ApplyBoost(t.boostSpeed, t.boostDuration);
+                OnMiniTurbo?.Invoke(_driftTier);
+            }
+            _phase = DriftPhase.None;
+            _driftCharge = 0f;
+            SetDriftTier(0);
+            OnDriftStateChanged?.Invoke(false);
+        }
+
+        void UpdateForwardSpeed(KartInputState k, float dt)
+        {
+            // Spun out: bleed to a stop, ignore throttle.
+            if (_hitTimer > 0f)
+            {
+                _forwardSpeed = Mathf.MoveTowards(_forwardSpeed, 0f, stats.braking * 1.5f * dt);
+                return;
+            }
+
+            float classMax = stats.maxSpeed * SpeedClassMultiplier;
+
+            float target;
+            if (_boostTimer > 0f)
+            {
+                target = _boostSpeed * SpeedClassMultiplier; // boost overrides off-road (per spec)
+                _boostTimer -= dt;
+            }
+            else if (k.Brake > 0.01f && _forwardSpeed <= 0.5f)
+            {
+                target = -stats.reverseSpeed * k.Brake; // reverse only once nearly stopped
+            }
+            else
+            {
+                float surface = Mathf.Min(_zoneSurface, _groundSurface);
+                target = classMax * k.Throttle * surface;
+            }
+
+            float rate;
+            if (k.Brake > 0.01f && _forwardSpeed > 0f) rate = stats.braking;
+            else if (Mathf.Abs(target) > Mathf.Abs(_forwardSpeed)) rate = stats.acceleration * SpeedClassMultiplier;
+            else rate = stats.braking * 0.5f; // gentle coast-down
+
+            _forwardSpeed = Mathf.MoveTowards(_forwardSpeed, target, rate * dt);
+
+            if (_collisionSpeedScrub > 0f)
+            {
+                _forwardSpeed = Mathf.MoveTowards(_forwardSpeed, 0f, _collisionSpeedScrub);
+                _collisionSpeedScrub = 0f;
+            }
+        }
+
+        void ApplySteering(KartInputState k, float dt)
+        {
+            // Spun out: whip the kart around.
+            if (_hitTimer > 0f)
+            {
+                _rb.MoveRotation(_rb.rotation * Quaternion.AngleAxis(540f * dt, Vector3.up));
+                return;
+            }
+
+            float yaw;
+            if (_phase == DriftPhase.Drifting)
+            {
+                float baseDrift = _driftDir * stats.driftTurnRate;
+                float steerMod = k.Steer * stats.turnRate * stats.driftSteerInfluence;
+                yaw = (baseDrift + steerMod) * dt;
+            }
+            else
+            {
+                float authority = Mathf.Clamp01(Mathf.Abs(_forwardSpeed) / 3f);
+                float hiSpeed = Mathf.Lerp(1f, stats.steerSpeedFalloff,
+                                           Mathf.Clamp01(Mathf.Abs(_forwardSpeed) / Mathf.Max(0.01f, stats.maxSpeed)));
+                float dir = _forwardSpeed >= 0f ? 1f : -1f;
+                yaw = k.Steer * stats.turnRate * authority * hiSpeed * dir * dt;
+            }
+
+            _rb.MoveRotation(_rb.rotation * Quaternion.AngleAxis(yaw, Vector3.up));
+        }
+
+        void ComposeVelocity()
+        {
+            Vector3 v = _rb.linearVelocity;                 // seed from post-collision velocity
+            Vector3 planar = new Vector3(v.x, 0f, v.z);
+
+            Vector3 forward = transform.forward;
+            Vector3 right = transform.right;
+
+            float gripFactor = _phase == DriftPhase.Drifting ? stats.driftGrip : stats.grip;
+            Vector3 sideways = Vector3.Project(planar, right);
+            Vector3 retainedSide = sideways * (1f - gripFactor);
+
+            Vector3 newPlanar = forward * _forwardSpeed + retainedSide;
+            _rb.linearVelocity = new Vector3(newPlanar.x, _verticalVel, newPlanar.z);
+        }
+
+        // ---- Public seams used by the track layer (boost pads, off-road volumes) ----
+
+        /// <summary>Boost pad / mushroom / mini-turbo: snap toward a higher target speed.</summary>
+        public void ApplyBoost(float speed, float duration)
+        {
+            _boostSpeed = Mathf.Max(speed, Mathf.Abs(_forwardSpeed));
+            _boostTimer = Mathf.Max(_boostTimer, duration);
+        }
+
+        /// <summary>Hit by a hazard (banana/shell): spin out and stop for a moment.</summary>
+        public void ApplyHit(float duration)
+        {
+            _hitTimer = Mathf.Max(_hitTimer, duration);
+            _boostTimer = 0f;
+            OnHit?.Invoke();
+        }
+
+        /// <summary>Off-road volumes call this to clamp top speed; 1 = normal road.</summary>
+        public void SetSurfaceMultiplier(float multiplier) => _zoneSurface = Mathf.Clamp01(multiplier);
+
+        void OnCollisionEnter(Collision c)
+        {
+            // Arcade bump: lose forward speed proportional to how head-on the contact was.
+            Vector3 n = c.GetContact(0).normal;
+            float headOn = Mathf.Clamp01(Vector3.Dot(-transform.forward, n));
+            _collisionSpeedScrub = Mathf.Max(_collisionSpeedScrub, headOn * Mathf.Abs(_forwardSpeed) * 0.5f);
+        }
+
+        void OnDrawGizmosSelected()
+        {
+            if (_rb == null && !Application.isPlaying) return;
+            Vector3 p = Application.isPlaying ? _rb.position : transform.position;
+            Gizmos.color = IsGrounded ? Color.green : Color.red;
+            Gizmos.DrawWireSphere(p + Vector3.up * 0.1f + Vector3.down * groundProbeDistance, groundProbeRadius);
+        }
+    }
+}
