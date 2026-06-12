@@ -8,8 +8,9 @@ namespace RaceGame.EditorTools
     /// <summary>
     /// Builds the full circuit race scene: a spline shaped like the Circuit de
     /// Barcelona-Catalunya, a procedural road with curbs + guard-rails + grass run-off,
-    /// real Kenney CC0 car models (with a primitive fallback) for the player and 5 AI,
-    /// item boxes + the position-weighted item system, and lap/position tracking.
+    /// CC0 car models for the player and 5 AI (Quaternius "LowPoly Cars", falling back to
+    /// the Kenney kit, then primitives), road obstacles (cones, tire stacks, boxes, oil
+    /// slicks), item boxes + the position-weighted item system, and lap/position tracking.
     /// Run via "RaceGame ▸ Build Circuit Race Scene".
     /// </summary>
     public static class CircuitSceneBuilder
@@ -17,19 +18,37 @@ namespace RaceGame.EditorTools
         const string StatsDir = "Assets/Settings";
         const string StatsPath = StatsDir + "/DefaultKartStats.asset";
         const string ScenePath = "Assets/Scenes/CircuitRace.unity";
-        const string CarDir = "Assets/Models/Cars";
+        const string RealCarDir = "Assets/Models/RealisticCars";
+        const string KenneyCarDir = "Assets/Models/Cars";
+        const string PropDir = "Assets/Models/Props";
 
         const float RoadTop = 0.06f;
         const float RoadWidth = 13f;
         const int CarCount = 6;
-        const float ModelYaw = 0f; // if the cars look like they drive backwards, set to 180
 
-        static readonly string[] CarModels = { "race", "sedan", "police", "taxi", "van", "suv" };
+        /// <summary>One racer's vehicle: Quaternius model + its palette texture + a yaw fix
+        /// for sources whose forward axis is -Z, plus the Kenney fallback model.</summary>
+        struct CarDef
+        {
+            public string model, texture, kenney;
+            public float yaw;
+            public CarDef(string m, string t, float y, string k) { model = m; texture = t; yaw = y; kenney = k; }
+        }
+
+        static readonly CarDef[] CarDefs =
+        {
+            new CarDef("RaceCar",        "RaceCarTexture", 180f, "race"),   // player
+            new CarDef("BasicCar",       "CarTexture",     0f,   "sedan"),
+            new CarDef("CopCar",         "CopTexture",     0f,   "police"),
+            new CarDef("Taxi",           "TaxiTexture",    0f,   "taxi"),
+            new CarDef("SimpleCarHigh",  "CarTexture",     0f,   "suv"),
+            new CarDef("SimpleCarShort", "CarTexture",     0f,   "van"),
+        };
 
         [MenuItem("RaceGame/Build Circuit Race Scene")]
         public static void Build()
         {
-            AssetDatabase.Refresh(); // make sure the freshly-added OBJ models are imported
+            AssetDatabase.Refresh();
             Random.InitState(12345);
             KartStats stats = LoadOrCreateStats();
 
@@ -48,13 +67,14 @@ namespace RaceGame.EditorTools
             im.race = rm;
 
             CreateItemBoxes(path);
+            CreateRoadObstacles(path);
 
             KartController playerKart = null;
             KartItemHolder playerItems = null;
             for (int i = 0; i < CarCount; i++)
             {
                 bool isPlayer = i == 0;
-                GameObject car = BuildCar(CarModels[i % CarModels.Length], FallbackColor(i), stats);
+                GameObject car = BuildCar(CarDefs[i % CarDefs.Length], isPlayer, FallbackColor(i), stats);
 
                 int row = i / 2, lane = i % 2;
                 float ti = Mathf.Max(0.006f, 0.05f - row * 0.014f);
@@ -92,7 +112,7 @@ namespace RaceGame.EditorTools
             EnsureFolder("Assets/Scenes");
             EditorSceneManager.SaveScene(scene, ScenePath);
             Debug.Log("<b>Circuit Race Scene built.</b> Press Play. You're on pole vs 5 AI, 3 laps. " +
-                      "Drive through item boxes; LeftCtrl uses your item.");
+                      "Watch for cones, tire stacks, boxes and oil slicks on the road!");
         }
 
         // ---------------------------------------------------------------- track
@@ -178,11 +198,153 @@ namespace RaceGame.EditorTools
             }
         }
 
+        // ---------------------------------------------------------------- road obstacles
+
+        static Transform _obstacleRoot;
+
+        static void CreateRoadObstacles(TrackPath path)
+        {
+            _obstacleRoot = new GameObject("Obstacles").transform;
+
+            // (t values chosen away from item-box rows at .16/.42/.66/.88 and the start grid)
+            SpawnConeRow(path, 0.10f, -2.5f, 3);
+            SpawnTireStack(path, 0.225f, 3.0f);
+            SpawnBoxProp(path, 0.31f, -1.5f);
+            SpawnCone(path, 0.31f, 2.2f);
+            SpawnOilSlick(path, 0.375f, 0f);
+            SpawnConeRow(path, 0.52f, 1.5f, 3);
+            SpawnOilSlick(path, 0.585f, -2.5f);
+            SpawnTireStack(path, 0.72f, -3.0f);
+            SpawnBoxProp(path, 0.74f, 2.5f);
+            SpawnConeRow(path, 0.80f, 0f, 2);
+            SpawnBoxProp(path, 0.935f, -2.0f);
+            SpawnOilSlick(path, 0.96f, 2.0f);
+        }
+
+        static Vector3 RoadPoint(TrackPath path, float t, float lateral)
+        {
+            Vector3 p = path.SamplePosition(t) + path.SampleRight(t) * lateral;
+            p.y = RoadTop;
+            return p;
+        }
+
+        static void SpawnConeRow(TrackPath path, float t, float lateral, int count)
+        {
+            Vector3 right = path.SampleRight(t);
+            for (int i = 0; i < count; i++)
+                SpawnCone(path, t + i * 0.004f, lateral + (i % 2 == 0 ? 0.6f : -0.6f));
+        }
+
+        static void SpawnCone(TrackPath path, float t, float lateral)
+        {
+            GameObject go = InstantiateProp("cone", 0.75f, new Color(1f, 0.45f, 0.1f)) ?? FallbackProp(PrimitiveType.Cylinder,
+                new Vector3(0.4f, 0.38f, 0.4f), new Color(1f, 0.45f, 0.1f), "Cone");
+            go.transform.position = RoadPoint(path, t, lateral) + Vector3.up * 0.05f;
+            go.transform.rotation = Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
+            MakeKnockable(go, mass: 1.5f, new Vector3(0.45f, 0.7f, 0.45f), 0.35f);
+        }
+
+        static void SpawnBoxProp(TrackPath path, float t, float lateral)
+        {
+            GameObject go = InstantiateProp("box", 0.9f, new Color(0.72f, 0.52f, 0.28f)) ?? FallbackProp(PrimitiveType.Cube,
+                Vector3.one * 0.85f, new Color(0.7f, 0.5f, 0.25f), "Box");
+            go.transform.position = RoadPoint(path, t, lateral) + Vector3.up * 0.05f;
+            go.transform.rotation = Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
+            MakeKnockable(go, mass: 6f, new Vector3(0.85f, 0.85f, 0.85f), 0.45f);
+        }
+
+        static void SpawnTireStack(TrackPath path, float t, float lateral)
+        {
+            var stack = new GameObject("TireStack");
+            stack.transform.SetParent(_obstacleRoot, false);
+            stack.transform.position = RoadPoint(path, t, lateral);
+
+            float tireHeight = 0.28f;
+            for (int i = 0; i < 3; i++)
+            {
+                GameObject tire = InstantiateProp("debris-tire", 0.9f, new Color(0.09f, 0.09f, 0.1f), stack.transform)
+                    ?? FallbackProp(PrimitiveType.Cylinder, new Vector3(0.85f, 0.14f, 0.85f),
+                                    new Color(0.08f, 0.08f, 0.08f), "Tire", stack.transform);
+                tire.transform.localPosition = new Vector3(0f, 0.02f + i * tireHeight, 0f);
+                tire.transform.localRotation = Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
+            }
+
+            // Static obstacle: bumping it is a real wall-style hit (momentum scrub).
+            var col = stack.AddComponent<CapsuleCollider>();
+            col.center = new Vector3(0f, 0.55f, 0f);
+            col.radius = 0.5f;
+            col.height = 1.1f;
+        }
+
+        static void SpawnOilSlick(TrackPath path, float t, float lateral)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            Object.DestroyImmediate(go.GetComponent<Collider>());
+            go.name = "OilSlick";
+            go.transform.SetParent(_obstacleRoot, false);
+            go.transform.position = RoadPoint(path, t, lateral) + Vector3.up * 0.015f;
+            go.transform.localScale = new Vector3(3.2f, 0.012f, 3.2f);
+            var r = go.GetComponent<Renderer>();
+            if (r != null)
+            {
+                var m = NewUnlitMaterial(new Color(0.05f, 0.05f, 0.08f));
+                if (m != null) r.sharedMaterial = m;
+            }
+            var trigger = go.AddComponent<BoxCollider>();
+            trigger.isTrigger = true;
+            trigger.size = new Vector3(1f, 30f, 1f); // local: scaled by transform => ~3.2 x 0.4 x 3.2
+            go.AddComponent<OilSlick>();
+        }
+
+        static void MakeKnockable(GameObject go, float mass, Vector3 colliderSize, float colliderCenterY)
+        {
+            var rb = go.AddComponent<Rigidbody>();
+            rb.mass = mass;
+            rb.linearDamping = 0.3f;
+            rb.angularDamping = 0.6f;
+            var col = go.AddComponent<BoxCollider>();
+            col.size = colliderSize;
+            col.center = new Vector3(0f, colliderCenterY, 0f);
+            go.AddComponent<KnockableProp>();
+        }
+
+        /// <summary>Instantiate a Kenney prop OBJ scaled to the given height with a plain
+        /// color (the shared atlas mis-textures some props), or null if missing.</summary>
+        static GameObject InstantiateProp(string name, float targetHeight, Color color, Transform parentOverride = null)
+        {
+            var asset = AssetDatabase.LoadAssetAtPath<GameObject>($"{PropDir}/{name}.obj");
+            if (asset == null) return null;
+            var inst = (GameObject)Object.Instantiate(asset);
+            inst.name = name;
+            inst.transform.SetParent(parentOverride != null ? parentOverride : _obstacleRoot, false);
+            StripColliders(inst);
+            var mat = NewMaterial(color);
+            if (mat != null)
+                foreach (var r in inst.GetComponentsInChildren<Renderer>())
+                    r.sharedMaterial = mat;
+
+            Bounds b = CombinedBounds(inst);
+            float scale = targetHeight / Mathf.Max(0.01f, b.size.y);
+            inst.transform.localScale = Vector3.one * scale;
+            return inst;
+        }
+
+        static GameObject FallbackProp(PrimitiveType prim, Vector3 scale, Color color, string name, Transform parent = null)
+        {
+            var go = GameObject.CreatePrimitive(prim);
+            Object.DestroyImmediate(go.GetComponent<Collider>());
+            go.name = name;
+            go.transform.SetParent(parent != null ? parent : _obstacleRoot, false);
+            go.transform.localScale = scale;
+            Colorize(go, color);
+            return go;
+        }
+
         // ---------------------------------------------------------------- cars
 
-        static GameObject BuildCar(string modelName, Color fallback, KartStats stats)
+        static GameObject BuildCar(CarDef def, bool isPlayer, Color fallback, KartStats stats)
         {
-            var root = new GameObject(modelName == CarModels[0] ? "You" : $"CPU ({modelName})");
+            var root = new GameObject(isPlayer ? "You" : $"CPU ({def.model})");
             root.AddComponent<Rigidbody>().mass = 120f;
 
             var box = root.AddComponent<BoxCollider>();
@@ -200,10 +362,10 @@ namespace RaceGame.EditorTools
             bodyGO.transform.SetParent(root.transform, false);
             vis.body = bodyGO.transform;
 
-            GameObject model = TryInstantiateCarModel(modelName, bodyGO.transform);
+            GameObject model = TryInstantiateCarModel(def, bodyGO.transform);
             if (model == null)
             {
-                // Fallback: primitive car rig with spinning/steering wheels.
+                // Final fallback: primitive car rig with spinning/steering wheels.
                 MakeBox("Chassis", bodyGO.transform, new Vector3(0f, 0.18f, 0f), new Vector3(1.5f, 0.4f, 3.0f), fallback);
                 MakeBox("Cabin", bodyGO.transform, new Vector3(0f, 0.5f, -0.25f), new Vector3(1.15f, 0.42f, 1.5f), Darken(fallback));
                 MakeBox("Spoiler", bodyGO.transform, new Vector3(0f, 0.55f, -1.45f), new Vector3(1.5f, 0.08f, 0.4f), Darken(fallback));
@@ -220,28 +382,44 @@ namespace RaceGame.EditorTools
             return root;
         }
 
-        static GameObject TryInstantiateCarModel(string modelName, Transform parent)
+        static GameObject TryInstantiateCarModel(CarDef def, Transform parent)
         {
-            string path = $"{CarDir}/{modelName}.obj";
-            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            // Preferred: Quaternius model with its own palette texture.
+            GameObject inst = InstantiateCarObj($"{RealCarDir}/{def.model}.obj",
+                                                $"{RealCarDir}/Textures/{def.texture}.png", def.yaw, parent);
+            if (inst != null) return inst;
+
+            // Fallback: Kenney kit model with the shared atlas.
+            return InstantiateCarObj($"{KenneyCarDir}/{def.kenney}.obj",
+                                     $"{KenneyCarDir}/Textures/colormap.png", 0f, parent);
+        }
+
+        static GameObject InstantiateCarObj(string assetPath, string texturePath, float yaw, Transform parent)
+        {
+            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
             if (asset == null) return null;
 
             var inst = (GameObject)Object.Instantiate(asset);
-            inst.name = $"Model_{modelName}";
+            inst.name = "Model_" + System.IO.Path.GetFileNameWithoutExtension(assetPath);
+            StripColliders(inst);
+            OverrideMaterials(inst, texturePath);
 
-            var mat = CarAtlasMaterial();
-            if (mat != null)
-                foreach (var r in inst.GetComponentsInChildren<Renderer>())
-                    r.sharedMaterial = mat;
-
-            // Models are Y-up, Z-forward, sitting on Y=0 — scale to a consistent length.
+            // Normalize to a consistent car length and sit it on the kart's wheel line.
             Bounds b = CombinedBounds(inst);
             float scale = 3.0f / Mathf.Max(0.01f, b.size.z);
             inst.transform.SetParent(parent, false);
             inst.transform.localScale = Vector3.one * scale;
-            inst.transform.localRotation = Quaternion.Euler(0f, ModelYaw, 0f);
-            inst.transform.localPosition = new Vector3(-b.center.x * scale, -0.34f - b.min.y * scale, -b.center.z * scale);
+            inst.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
+            Vector3 centered = new Vector3(-b.center.x, -b.min.y, -b.center.z) * scale;
+            if (Mathf.Abs(yaw) > 90f) { centered.x = -centered.x; centered.z = -centered.z; }
+            inst.transform.localPosition = new Vector3(centered.x, -0.34f + centered.y, centered.z);
             return inst;
+        }
+
+        static void StripColliders(GameObject go)
+        {
+            foreach (var c in go.GetComponentsInChildren<Collider>())
+                Object.DestroyImmediate(c);
         }
 
         static Bounds CombinedBounds(GameObject go)
@@ -253,17 +431,24 @@ namespace RaceGame.EditorTools
             return b;
         }
 
-        static Material _atlas;
-        static Material CarAtlasMaterial()
+        static readonly System.Collections.Generic.Dictionary<string, Material> _texMaterials = new();
+
+        /// <summary>Assign a shared lit material using the given texture to every renderer.
+        /// Guarantees correct texturing regardless of how the OBJ importer resolved MTLs.</summary>
+        static void OverrideMaterials(GameObject go, string texturePath)
         {
-            if (_atlas != null) return _atlas;
-            var sh = Shader.Find("Standard") ?? Shader.Find("Universal Render Pipeline/Lit");
-            if (sh == null) return null;
-            _atlas = new Material(sh) { name = "KenneyCarAtlas" };
-            var tex = AssetDatabase.LoadAssetAtPath<Texture2D>($"{CarDir}/Textures/colormap.png");
-            if (tex != null) _atlas.mainTexture = tex;
-            if (_atlas.HasProperty("_Glossiness")) _atlas.SetFloat("_Glossiness", 0.15f);
-            return _atlas;
+            if (!_texMaterials.TryGetValue(texturePath, out var mat) || mat == null)
+            {
+                var sh = Shader.Find("Standard") ?? Shader.Find("Universal Render Pipeline/Lit");
+                if (sh == null) return;
+                mat = new Material(sh) { name = "Auto_" + System.IO.Path.GetFileNameWithoutExtension(texturePath) };
+                var tex = AssetDatabase.LoadAssetAtPath<Texture2D>(texturePath);
+                if (tex != null) mat.mainTexture = tex;
+                if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", 0.2f);
+                _texMaterials[texturePath] = mat;
+            }
+            foreach (var r in go.GetComponentsInChildren<Renderer>())
+                r.sharedMaterial = mat;
         }
 
         static (Transform root, Transform cyl) MakeWheel(string name, Transform parent, Vector3 localPos)
@@ -369,7 +554,7 @@ namespace RaceGame.EditorTools
             var shader = Shader.Find("Unlit/Color") ?? Shader.Find("Universal Render Pipeline/Unlit")
                          ?? Shader.Find("Standard");
             var m = shader != null ? new Material(shader) : null;
-            if (m != null) m.color = c; // Unlit/Color exposes _Color, mapped by Material.color
+            if (m != null) m.color = c;
             return m;
         }
 

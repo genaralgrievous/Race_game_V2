@@ -45,10 +45,19 @@ on the racing line.
 leaders get defensive items, the back of the pack gets boosts/shells). **LeftCtrl** uses it. The
 top-right HUD shows what you're holding. AI use their items automatically.
 
-**Cars:** each racer is a different Kenney Car Kit vehicle (`Assets/Models/Cars/*.obj`, CC0). The
-models import on first project open; if one looks like it's driving backwards, set `ModelYaw = 180`
-in `CircuitSceneBuilder` and rebuild (or rotate the car's `Body` child 180° on Y). If the models
-aren't imported yet, the builder falls back to the primitive car rig automatically.
+**Cars:** each racer is a different **Quaternius "LowPoly Cars"** vehicle (CC0, `Assets/Models/RealisticCars/`):
+you drive the RaceCar; AI get BasicCar, CopCar, Taxi, SimpleCarHigh, SimpleCarShort — each with its own
+palette texture. Fallback chain: Quaternius → Kenney Car Kit (`Assets/Models/Cars/`) → primitive rig, so the
+scene always builds. Per-model forward-axis fixes live in `CircuitSceneBuilder.CarDefs` (RaceCar needs 180°).
+To swap in any other model (e.g. one you add from the Unity Asset Store via your account), drop it in a
+Models folder and point a `CarDef` at it.
+
+**Road obstacles** (`Obstacles` node, built by the scene builder):
+- **Cones & boxes** — light knockable Rigidbodies; plowing through scatters them with almost no speed loss
+  (the kart ignores collision scrub from rigidbodies under 20 kg mass).
+- **Tire stacks** — static; hitting one is a real wall-style momentum scrub.
+- **Oil slicks** — dark patches; crossing one above ~7 speed spins you out briefly (same hit path as a banana).
+Placement t-values are in `CircuitSceneBuilder.CreateRoadObstacles`, kept clear of item-box rows.
 
 Tune the field on the `RaceManager` object (laps), per-car `AIKartInput` (skill, racing-line offset,
 drift), `ItemManager` (hit duration, shell speed), and `KartItemHolder` (mushroom boost). The track

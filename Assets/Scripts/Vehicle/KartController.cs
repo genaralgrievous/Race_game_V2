@@ -362,6 +362,9 @@ namespace RaceGame
 
         void OnCollisionEnter(Collision c)
         {
+            // Light knockable props (cones, boxes) shove aside without costing speed.
+            if (c.rigidbody != null && c.rigidbody.mass < 20f) return;
+
             // Arcade bump: lose forward speed proportional to how head-on the contact was.
             Vector3 n = c.GetContact(0).normal;
             float headOn = Mathf.Clamp01(Vector3.Dot(-transform.forward, n));
