@@ -104,4 +104,58 @@ namespace RaceGame
             if (k != null) { k.ApplyHit(_mgr.hitDuration); Destroy(gameObject); }
         }
     }
+
+    /// <summary>
+    /// "Blue shell": ignores everyone but the race leader. Flies fast along the spline to
+    /// the front of the pack, then explodes — spinning out the leader (and anyone caught in
+    /// the blast). Re-acquires the leader each frame, so overtakes mid-flight retarget it.
+    /// </summary>
+    public class SpinyShell : MonoBehaviour
+    {
+        KartController _owner;
+        ItemManager _mgr;
+        TrackPath _path;
+        float _t, _life, _height;
+
+        public void Init(KartController owner, ItemManager mgr)
+        {
+            _owner = owner; _mgr = mgr; _path = mgr.path;
+            _life = mgr.shellLife * 2f; // it must reach the front, however far
+            _height = transform.position.y;
+            _t = _path != null && _path.IsValid ? _path.NearestT(transform.position) : 0f;
+        }
+
+        void Update()
+        {
+            float dt = Time.deltaTime;
+            _life -= dt;
+            KartController leader = _mgr.Leader();
+            if (_life <= 0f || _path == null || !_path.IsValid || leader == null)
+            {
+                if (leader != null) Explode(leader.transform.position);
+                else Destroy(gameObject);
+                return;
+            }
+
+            // Fly along the spline toward the leader's parameter, biasing onto its position.
+            _t += (_mgr.spinyShellSpeed * dt) / Mathf.Max(1f, _path.Length());
+            Vector3 aim = _path.SamplePosition(_t);
+            Vector3 lp = leader.transform.position;
+            aim = Vector3.Lerp(aim, lp, 0.4f);
+            aim.y = _height + 1.2f; // hover above before the dive-bomb
+            transform.position = Vector3.MoveTowards(transform.position, aim, _mgr.spinyShellSpeed * dt);
+
+            if ((transform.position - lp).sqrMagnitude < _mgr.spinyShellHitRadius * _mgr.spinyShellHitRadius)
+                Explode(lp);
+        }
+
+        void Explode(Vector3 center)
+        {
+            foreach (var k in _mgr.Karts)
+                if (k != null && (k.transform.position - center).sqrMagnitude
+                    <= _mgr.spinyShellHitRadius * _mgr.spinyShellHitRadius)
+                    k.ApplyHit(_mgr.hitDuration * 1.6f); // bigger hit at ground zero
+            Destroy(gameObject);
+        }
+    }
 }

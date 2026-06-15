@@ -11,7 +11,9 @@ namespace RaceGame
     {
         struct Weight { public ItemType item; public float w; public Weight(ItemType i, float x){ item=i; w=x; } }
 
-        // Three brackets by normalized position (0 = leader, 1 = last).
+        // Three brackets by normalized position (0 = leader, 1 = last). Leaders pull
+        // defensive/weak items; the back of the pack pulls the heavy catch-up power
+        // (Star, Lightning, Blue Shell) — the dynamic-tension rubber-band from the design.
         static readonly Weight[] Front =
         {
             new Weight(ItemType.Coin, 4f), new Weight(ItemType.Banana, 4f),
@@ -21,11 +23,13 @@ namespace RaceGame
         {
             new Weight(ItemType.GreenShell, 3f), new Weight(ItemType.RedShell, 3f),
             new Weight(ItemType.Banana, 2f), new Weight(ItemType.Mushroom, 2f),
+            new Weight(ItemType.SpinyShell, 0.8f), new Weight(ItemType.Star, 0.6f),
         };
         static readonly Weight[] Back =
         {
-            new Weight(ItemType.Mushroom, 4f), new Weight(ItemType.RedShell, 3.5f),
-            new Weight(ItemType.GreenShell, 1f), new Weight(ItemType.Banana, 0.8f),
+            new Weight(ItemType.Mushroom, 3.5f), new Weight(ItemType.RedShell, 2.5f),
+            new Weight(ItemType.Star, 2.5f), new Weight(ItemType.Lightning, 2f),
+            new Weight(ItemType.SpinyShell, 1.8f), new Weight(ItemType.Banana, 0.6f),
         };
 
         /// <param name="position">1 = leader.</param>
