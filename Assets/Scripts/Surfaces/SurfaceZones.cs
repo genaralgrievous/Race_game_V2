@@ -64,4 +64,31 @@ namespace RaceGame
             if (kart != null) kart.ApplyBoost(boostSpeed, boostDuration);
         }
     }
+
+    /// <summary>
+    /// Ramp / jump pad. Launches the kart into the air and opens the aerial-trick window —
+    /// tap the drift button mid-flight, then a clean landing pays out a speed boost.
+    /// </summary>
+    [RequireComponent(typeof(Collider))]
+    public class JumpPad : MonoBehaviour
+    {
+        public float launchForce = 8f;
+        [Tooltip("Small forward nudge so you keep pace off the ramp.")]
+        public float forwardBoostSpeed = 26f;
+        public float forwardBoostDuration = 0.4f;
+
+        void Reset()
+        {
+            var col = GetComponent<Collider>();
+            if (col != null) col.isTrigger = true;
+        }
+
+        void OnTriggerEnter(Collider other)
+        {
+            var kart = other.GetComponentInParent<KartController>();
+            if (kart == null) return;
+            kart.Launch(launchForce);
+            kart.ApplyBoost(forwardBoostSpeed, forwardBoostDuration);
+        }
+    }
 }

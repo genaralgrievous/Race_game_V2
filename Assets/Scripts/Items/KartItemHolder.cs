@@ -73,6 +73,9 @@ namespace RaceGame
                 case ItemType.Banana: mgr?.SpawnBanana(_kart); break;
                 case ItemType.GreenShell: mgr?.SpawnGreenShell(_kart); break;
                 case ItemType.RedShell: mgr?.SpawnRedShell(_kart); break;
+                case ItemType.SpinyShell: mgr?.SpawnSpinyShell(_kart); break;
+                case ItemType.Lightning: mgr?.TriggerLightning(_kart); break;
+                case ItemType.Star: _kart.ApplyStar(mgr != null ? mgr.starDuration : 6f); break;
             }
         }
     }

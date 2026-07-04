@@ -11,6 +11,7 @@ namespace RaceGame
         public RaceManager race;
         public KartController playerKart;
         public KartItemHolder playerItems;
+        public KartCharacter playerCharacter;
 
         GUIStyle _big, _mid;
 
@@ -23,7 +24,7 @@ namespace RaceGame
             var p = race.Player;
             int total = race.Racers.Count;
 
-            GUILayout.BeginArea(new Rect(20, 20, 320, 200), GUI.skin.box);
+            GUILayout.BeginArea(new Rect(20, 20, 320, 250), GUI.skin.box);
             _big.normal.textColor = Color.white;
             if (p != null)
             {
@@ -31,10 +32,25 @@ namespace RaceGame
                 int shownLap = Mathf.Clamp(p.lap + 1, 1, race.totalLaps);
                 GUILayout.Label($"LAP  {shownLap} / {race.totalLaps}", _mid);
             }
+            if (playerCharacter != null)
+            {
+                _mid.normal.textColor = playerCharacter.themeColor;
+                GUILayout.Label($"{playerCharacter.displayName} ({playerCharacter.weight})", _mid);
+            }
             if (playerKart != null)
             {
                 _mid.normal.textColor = Color.white;
                 GUILayout.Label($"Speed {playerKart.Speed:0}", _mid);
+                if (playerKart.IsInvincible)
+                {
+                    _mid.normal.textColor = ItemType.Star.Color();
+                    GUILayout.Label("★ STAR!", _mid);
+                }
+                else if (playerKart.IsShrunk)
+                {
+                    _mid.normal.textColor = ItemType.Lightning.Color();
+                    GUILayout.Label("SHRUNK!", _mid);
+                }
                 if (playerKart.IsDrifting && playerKart.stats != null)
                 {
                     int tier = playerKart.DriftTier;

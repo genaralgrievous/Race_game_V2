@@ -32,6 +32,17 @@ namespace RaceGame
         [Tooltip("Engine class scalar (50/100/150/200cc). Multiplies max speed & accel.")]
         public float SpeedClassMultiplier = 1f;
 
+        [Header("Character / weight class (set by KartCharacter)")]
+        public float topSpeedMult = 1f;
+        public float accelMult = 1f;
+        public float handlingMult = 1f;
+
+        [Header("Power-up tuning")]
+        public float starTopSpeedMult = 1.3f;   // Star: blazing fast + immune
+        public float shrinkTopSpeedMult = 0.55f; // Lightning shrink: slow + small
+        public float trickBoostSpeed = 30f;      // jump-pad aerial trick landing boost
+        public float trickBoostDuration = 0.9f;
+
         [Header("Ground / ride")]
         public LayerMask groundMask = ~0;
         [Tooltip("How far below the kart's origin we probe for ground.")]
@@ -62,6 +73,9 @@ namespace RaceGame
         float _boostTimer;
         float _boostSpeed;
         float _hitTimer;               // >0 while spun out by a hazard (banana/shell)
+        float _invincibleTimer;        // >0 while a Star is active (immune + faster)
+        float _shrinkTimer;            // >0 while shrunk by a Lightning bolt (slow + small)
+        bool _trickWindow, _trickDone; // jump-pad aerial-trick state
         float _zoneSurface = 1f;       // off-road volumes (SurfaceZone) via SetSurfaceMultiplier
         float _groundSurface = 1f;     // off-road detected under the wheels (OffRoadSurface marker)
 
@@ -74,6 +88,9 @@ namespace RaceGame
         public event Action<int> OnDriftTierChanged;     // 0..N
         public event Action<int> OnMiniTurbo;            // tier index that fired
         public event Action OnHit;                       // spun out by a hazard
+        public event Action<bool> OnInvincibleChanged;   // Star on/off (for VFX)
+        public event Action<bool> OnShrinkChanged;       // shrunk on/off (for VFX)
+        public event Action OnTrick;                     // aerial trick landed mid-air
 
         // ---- Read-only state for everything else to query ----
         public float Speed => _forwardSpeed;
@@ -87,6 +104,8 @@ namespace RaceGame
         public float LastSteer { get; private set; } // last frame's steer input, for wheel visuals
         public bool ItemHeldInput { get; private set; } // last frame's item button, for the item holder
         public bool IsStunned => _hitTimer > 0f;
+        public bool IsInvincible => _invincibleTimer > 0f; // Star active
+        public bool IsShrunk => _shrinkTimer > 0f;         // Lightning shrink active
 
         void Awake()
         {
@@ -110,12 +129,21 @@ namespace RaceGame
             LastSteer = k.Steer;
             ItemHeldInput = k.ItemHeld;
             if (_hitTimer > 0f) _hitTimer -= dt;
+            if (_invincibleTimer > 0f) { _invincibleTimer -= dt; if (_invincibleTimer <= 0f) OnInvincibleChanged?.Invoke(false); }
+            if (_shrinkTimer > 0f) { _shrinkTimer -= dt; if (_shrinkTimer <= 0f) OnShrinkChanged?.Invoke(false); }
             bool driftPressed = k.DriftHeld && !_prevDriftHeld;
             bool driftReleased = !k.DriftHeld && _prevDriftHeld;
 
             GroundCheck();
             TryHop(k, driftPressed);
+            // Jump-pad aerial trick: tap the drift button while airborne in the trick window.
+            if (_airborne && _trickWindow && driftPressed && !_trickDone) { _trickDone = true; OnTrick?.Invoke(); }
             UpdateVertical(dt);
+            if (_justLanded && _trickWindow)
+            {
+                if (_trickDone) ApplyBoost(trickBoostSpeed, trickBoostDuration); // reward a landed trick
+                _trickWindow = false; _trickDone = false;
+            }
             ResolveDrift(k, driftReleased, dt);
             UpdateForwardSpeed(k, dt);
             ApplySteering(k, dt);
@@ -264,7 +292,9 @@ namespace RaceGame
                 return;
             }
 
-            float classMax = stats.maxSpeed * SpeedClassMultiplier;
+            float classMax = stats.maxSpeed * SpeedClassMultiplier * topSpeedMult;
+            if (_invincibleTimer > 0f) classMax *= starTopSpeedMult;      // Star: blazing fast
+            else if (_shrinkTimer > 0f) classMax *= shrinkTopSpeedMult;   // shrunk: crawl
 
             float target;
             if (_boostTimer > 0f)
@@ -278,13 +308,14 @@ namespace RaceGame
             }
             else
             {
-                float surface = Mathf.Min(_zoneSurface, _groundSurface);
+                // Star ignores off-road; everyone else is clamped by the surface.
+                float surface = _invincibleTimer > 0f ? 1f : Mathf.Min(_zoneSurface, _groundSurface);
                 target = classMax * k.Throttle * surface;
             }
 
             float rate;
             if (k.Brake > 0.01f && _forwardSpeed > 0f) rate = stats.braking;
-            else if (Mathf.Abs(target) > Mathf.Abs(_forwardSpeed)) rate = stats.acceleration * SpeedClassMultiplier;
+            else if (Mathf.Abs(target) > Mathf.Abs(_forwardSpeed)) rate = stats.acceleration * SpeedClassMultiplier * accelMult;
             else rate = stats.braking * 0.5f; // gentle coast-down
 
             _forwardSpeed = Mathf.MoveTowards(_forwardSpeed, target, rate * dt);
@@ -309,7 +340,7 @@ namespace RaceGame
             if (_phase == DriftPhase.Drifting)
             {
                 float baseDrift = _driftDir * stats.driftTurnRate;
-                float steerMod = k.Steer * stats.turnRate * stats.driftSteerInfluence;
+                float steerMod = k.Steer * stats.turnRate * handlingMult * stats.driftSteerInfluence;
                 yaw = (baseDrift + steerMod) * dt;
             }
             else
@@ -318,7 +349,7 @@ namespace RaceGame
                 float hiSpeed = Mathf.Lerp(1f, stats.steerSpeedFalloff,
                                            Mathf.Clamp01(Mathf.Abs(_forwardSpeed) / Mathf.Max(0.01f, stats.maxSpeed)));
                 float dir = _forwardSpeed >= 0f ? 1f : -1f;
-                yaw = k.Steer * stats.turnRate * authority * hiSpeed * dir * dt;
+                yaw = k.Steer * stats.turnRate * handlingMult * authority * hiSpeed * dir * dt;
             }
 
             _rb.MoveRotation(_rb.rotation * Quaternion.AngleAxis(yaw, Vector3.up));
@@ -349,12 +380,41 @@ namespace RaceGame
             _boostTimer = Mathf.Max(_boostTimer, duration);
         }
 
-        /// <summary>Hit by a hazard (banana/shell): spin out and stop for a moment.</summary>
+        /// <summary>Hit by a hazard (banana/shell): spin out and stop for a moment.
+        /// A Star makes you immune.</summary>
         public void ApplyHit(float duration)
         {
+            if (_invincibleTimer > 0f) return; // Star: invincible
             _hitTimer = Mathf.Max(_hitTimer, duration);
             _boostTimer = 0f;
             OnHit?.Invoke();
+        }
+
+        /// <summary>Star power-up: invincible, immune to everything, and blazing fast.</summary>
+        public void ApplyStar(float duration)
+        {
+            bool was = _invincibleTimer > 0f;
+            _invincibleTimer = Mathf.Max(_invincibleTimer, duration);
+            _hitTimer = 0f; _shrinkTimer = 0f; // a Star cleanses spin-out and shrink
+            if (!was) OnInvincibleChanged?.Invoke(true);
+        }
+
+        /// <summary>Lightning bolt: shrink, slow to a crawl for a while. Stars are immune.</summary>
+        public void ApplyShrink(float duration)
+        {
+            if (_invincibleTimer > 0f) return;
+            bool was = _shrinkTimer > 0f;
+            _shrinkTimer = Mathf.Max(_shrinkTimer, duration);
+            if (!was) OnShrinkChanged?.Invoke(true);
+        }
+
+        /// <summary>Boost-pad ramp: launch into the air and open the aerial-trick window.</summary>
+        public void Launch(float upForce)
+        {
+            _verticalVel = Mathf.Max(_verticalVel, upForce);
+            _airborne = true;
+            _trickWindow = true;
+            _trickDone = false;
         }
 
         /// <summary>Off-road volumes call this to clamp top speed; 1 = normal road.</summary>
@@ -362,6 +422,11 @@ namespace RaceGame
 
         void OnCollisionEnter(Collision c)
         {
+            // Star steamrolls any kart it touches.
+            var otherKart = c.collider.GetComponentInParent<KartController>();
+            if (_invincibleTimer > 0f && otherKart != null && otherKart != this)
+                otherKart.ApplyHit(1.2f);
+
             // Light knockable props (cones, boxes) shove aside without costing speed.
             if (c.rigidbody != null && c.rigidbody.mass < 20f) return;
 

@@ -24,7 +24,7 @@ namespace RaceGame.EditorTools
 
         const float RoadTop = 0.06f;
         const float RoadWidth = 13f;
-        const int CarCount = 6;
+        const int CarCount = 12;
 
         /// <summary>One racer's vehicle: Quaternius model + its palette texture + a yaw fix
         /// for sources whose forward axis is -Z, plus the Kenney fallback model.</summary>
@@ -68,16 +68,27 @@ namespace RaceGame.EditorTools
 
             CreateItemBoxes(path);
             CreateRoadObstacles(path);
+            CreateJumpPads(path);
 
             KartController playerKart = null;
             KartItemHolder playerItems = null;
+            KartCharacter playerCharacter = null;
+            // Player (i=0) gets a Medium for a neutral baseline feel; all 12 get a unique character.
+            int[] charOrder = { 4, 0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11 };
             for (int i = 0; i < CarCount; i++)
             {
                 bool isPlayer = i == 0;
                 GameObject car = BuildCar(CarDefs[i % CarDefs.Length], isPlayer, FallbackColor(i), stats);
 
+                var character = car.AddComponent<KartCharacter>();
+                character.SetFrom(KartCharacter.Roster[charOrder[i % charOrder.Length]]);
+                car.name = isPlayer ? $"You — {character.displayName}" : $"CPU {i} — {character.displayName}";
+                var racer = car.GetComponent<Racer>();
+                racer.racerName = character.displayName;
+                racer.isPlayer = isPlayer;
+
                 int row = i / 2, lane = i % 2;
-                float ti = Mathf.Max(0.006f, 0.05f - row * 0.014f);
+                float ti = Mathf.Max(0.005f, 0.085f - row * 0.013f);
                 Vector3 p = path.SamplePosition(ti);
                 Vector3 right = path.SampleRight(ti);
                 Vector3 tan = path.SampleTangent(ti);
@@ -85,7 +96,6 @@ namespace RaceGame.EditorTools
                 gridPos.y = RoadTop + 0.4f;
                 car.transform.SetPositionAndRotation(gridPos, Quaternion.LookRotation(tan, Vector3.up));
 
-                car.GetComponent<Racer>().isPlayer = isPlayer;
                 car.AddComponent<LakituRescue>().path = path;
 
                 if (isPlayer)
@@ -93,6 +103,7 @@ namespace RaceGame.EditorTools
                     car.AddComponent<PlayerKartInput>();
                     playerKart = car.GetComponent<KartController>();
                     playerItems = car.GetComponent<KartItemHolder>();
+                    playerCharacter = character;
                     CreateCamera(car.transform);
                 }
                 else
@@ -100,7 +111,8 @@ namespace RaceGame.EditorTools
                     var ai = car.AddComponent<AIKartInput>();
                     ai.path = path;
                     ai.lineOffset = (lane == 0 ? -1f : 1f) * Random.Range(1.5f, 3.5f);
-                    ai.skill = Random.Range(0.82f, 0.97f);
+                    // Difficulty spread: a couple of leisurely beginners, several mid, a few aggressive experts.
+                    ai.skill = Mathf.Clamp01(0.45f + i * 0.05f + Random.Range(-0.05f, 0.05f));
                 }
             }
 
@@ -108,11 +120,13 @@ namespace RaceGame.EditorTools
             hud.race = rm;
             hud.playerKart = playerKart;
             hud.playerItems = playerItems;
+            hud.playerCharacter = playerCharacter;
 
             EnsureFolder("Assets/Scenes");
             EditorSceneManager.SaveScene(scene, ScenePath);
-            Debug.Log("<b>Circuit Race Scene built.</b> Press Play. You're on pole vs 5 AI, 3 laps. " +
-                      "Watch for cones, tire stacks, boxes and oil slicks on the road!");
+            Debug.Log("<b>Circuit Race Scene built.</b> Press Play. 12 racers (weight classes), 3 laps. " +
+                      "Items now include Star/Lightning/Blue Shell; yellow jump pads launch tricks; " +
+                      "cones, tire stacks, boxes and oil slicks litter the road!");
         }
 
         // ---------------------------------------------------------------- track
@@ -195,6 +209,26 @@ namespace RaceGame.EditorTools
                     Colorize(box, new Color(0.3f, 0.85f, 1f));
                     box.AddComponent<ItemBox>();
                 }
+            }
+        }
+
+        static void CreateJumpPads(TrackPath path)
+        {
+            // On the straightest stretch (the start/finish straight), clear of item-box rows.
+            foreach (float t in new[] { 0.91f, 0.96f })
+            {
+                Vector3 pos = path.SamplePosition(t);
+                Vector3 tan = path.SampleTangent(t);
+                var pad = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                pad.name = "JumpPad";
+                pad.transform.position = new Vector3(pos.x, RoadTop + 0.04f, pos.z);
+                pad.transform.rotation = Quaternion.LookRotation(tan, Vector3.up);
+                pad.transform.localScale = new Vector3(7f, 0.06f, 2.5f);
+                Colorize(pad, new Color(1f, 0.8f, 0.15f)); // bright ramp chevrons
+                var col = pad.GetComponent<BoxCollider>();
+                col.isTrigger = true;
+                col.size = new Vector3(1f, 42f, 1f); // tall trigger so the hovering kart overlaps it
+                pad.AddComponent<JumpPad>();
             }
         }
 

@@ -22,6 +22,12 @@ namespace RaceGame
         public float shellHitRadius = 1.8f;
         public float shellLife = 8f;
 
+        [Header("Power-up tuning")]
+        public float starDuration = 6f;
+        public float shrinkDuration = 5f;
+        public float spinyShellSpeed = 48f;   // blue shell flies fast toward the leader
+        public float spinyShellHitRadius = 3f; // explosion radius at the leader
+
         List<KartController> _karts;
         public IReadOnlyList<KartController> Karts =>
             _karts ??= new List<KartController>(Object.FindObjectsByType<KartController>(FindObjectsSortMode.None));
@@ -48,6 +54,34 @@ namespace RaceGame
             var go = Visual("RedShell", PrimitiveType.Sphere, ItemType.RedShell.Color(), 0.7f);
             go.transform.position = owner.transform.position + owner.transform.forward * 2.4f + Vector3.up * 0.4f;
             go.AddComponent<RedShell>().Init(owner, this);
+        }
+
+        public void SpawnSpinyShell(KartController owner)
+        {
+            var go = Visual("SpinyShell", PrimitiveType.Sphere, ItemType.SpinyShell.Color(), 0.85f);
+            go.transform.position = owner.transform.position + Vector3.up * 2.5f;
+            go.AddComponent<SpinyShell>().Init(owner, this);
+        }
+
+        /// <summary>Lightning bolt: shrink + slow every rival at once. Stars are immune.</summary>
+        public void TriggerLightning(KartController owner)
+        {
+            foreach (var k in Karts)
+                if (k != null && k != owner) k.ApplyShrink(shrinkDuration);
+        }
+
+        /// <summary>Current race leader (position 1), the Blue Shell's target.</summary>
+        public KartController Leader()
+        {
+            KartController best = null; int bestPos = int.MaxValue;
+            foreach (var k in Karts)
+            {
+                if (k == null) continue;
+                var r = k.GetComponent<Racer>();
+                if (r == null) continue;
+                if (r.position < bestPos) { bestPos = r.position; best = k; }
+            }
+            return best;
         }
 
         /// <summary>Nearest non-owner kart within radius, or null.</summary>
