@@ -62,26 +62,28 @@ namespace RaceGame
         static Color C(int r, int g, int b) => new Color(r / 255f, g / 255f, b / 255f);
 
         /// <summary>12-strong cast across the three weight classes (4 each).
-        /// Light: nippy, low top speed, easily shoved. Heavy: fast, sluggish, a bulldozer.</summary>
+        /// Light: nippy, low top speed, easily shoved. Heavy: fast, sluggish, a bulldozer.
+        /// Theme colors match each character's absurd signature vehicle (duckling yellow,
+        /// rocket blue, carrot orange... see AbsurdKartFactory in the editor tools).</summary>
         public static readonly Def[] Roster =
         {
             // --- Light: top<1, high accel/handling, low mass ---
-            new Def("Pip",     WeightClass.Light, C(120, 220, 120), 0.88f, 1.20f, 1.18f,  78f),
-            new Def("Zip",     WeightClass.Light, C(120, 200, 245), 0.90f, 1.16f, 1.20f,  82f),
-            new Def("Sprout",  WeightClass.Light, C(170, 230, 110), 0.89f, 1.18f, 1.14f,  80f),
-            new Def("Coco",    WeightClass.Light, C(245, 170, 200), 0.91f, 1.14f, 1.16f,  84f),
+            new Def("Pip",     WeightClass.Light, C(255, 215, 80),  0.88f, 1.20f, 1.18f,  78f), // duckling
+            new Def("Zip",     WeightClass.Light, C(110, 185, 255), 0.90f, 1.16f, 1.20f,  82f), // rocket
+            new Def("Sprout",  WeightClass.Light, C(255, 145, 50),  0.89f, 1.18f, 1.14f,  80f), // carrot
+            new Def("Coco",    WeightClass.Light, C(255, 150, 205), 0.91f, 1.14f, 1.16f,  84f), // cupcake
 
             // --- Medium: balanced baseline ---
-            new Def("Dash",    WeightClass.Medium, C(245, 90,  90),  1.00f, 1.00f, 1.00f, 118f),
-            new Def("Nova",    WeightClass.Medium, C(255, 200, 70),  1.02f, 0.98f, 1.02f, 120f),
-            new Def("Echo",    WeightClass.Medium, C(150, 130, 235), 0.99f, 1.04f, 0.98f, 116f),
-            new Def("Rex",     WeightClass.Medium, C(120, 195, 195), 1.03f, 0.97f, 0.99f, 124f),
+            new Def("Dash",    WeightClass.Medium, C(200, 70,  45),  1.00f, 1.00f, 1.00f, 118f), // hot dog
+            new Def("Nova",    WeightClass.Medium, C(255, 190, 30),  1.02f, 0.98f, 1.02f, 120f), // shooting star
+            new Def("Echo",    WeightClass.Medium, C(165, 125, 220), 0.99f, 1.04f, 0.98f, 116f), // UFO
+            new Def("Rex",     WeightClass.Medium, C(100, 195, 80),  1.03f, 0.97f, 0.99f, 124f), // dino
 
             // --- Heavy: high top speed, low accel/handling, high mass ---
-            new Def("Tank",    WeightClass.Heavy, C(110, 110, 120), 1.13f, 0.82f, 0.86f, 178f),
-            new Def("Bruno",   WeightClass.Heavy, C(180, 110, 70),  1.11f, 0.85f, 0.88f, 170f),
-            new Def("Goliath", WeightClass.Heavy, C(90,  140, 90),  1.14f, 0.80f, 0.84f, 185f),
-            new Def("Brick",   WeightClass.Heavy, C(200, 90,  120), 1.12f, 0.83f, 0.87f, 174f),
+            new Def("Tank",    WeightClass.Heavy, C(160, 210, 235), 1.13f, 0.82f, 0.86f, 178f), // bathtub
+            new Def("Bruno",   WeightClass.Heavy, C(215, 150, 80),  1.11f, 0.85f, 0.88f, 170f), // burger
+            new Def("Goliath", WeightClass.Heavy, C(90,  155, 90),  1.14f, 0.80f, 0.84f, 185f), // steamroller
+            new Def("Brick",   WeightClass.Heavy, C(55,  105, 235), 1.12f, 0.83f, 0.87f, 174f), // toy blocks
         };
     }
 }

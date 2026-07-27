@@ -43,8 +43,9 @@ namespace RaceGame
         [Header("Steering")]
         [Tooltip("Yaw rate at full steer, grounded, not drifting (deg/sec).")]
         public float turnRate = 130f;
-        [Tooltip("Base yaw the kart carries just from being in a drift (deg/sec).")]
-        public float driftTurnRate = 75f;
+        [Tooltip("Cap on how fast the heading can swing while drifting (deg/sec). " +
+                 "The drift is now slip-angle controlled; this only limits the correction speed.")]
+        public float driftTurnRate = 180f;
         [Tooltip("At max speed, steering authority is multiplied by this (0..1) so the kart isn't twitchy when fast.")]
         [Range(0f, 1f)] public float steerSpeedFalloff = 0.35f;
 
@@ -63,6 +64,20 @@ namespace RaceGame
         [Range(0f, 1f)] public float minSteerToDrift = 0.25f;
         [Tooltip("How much live steering can tighten/widen an active drift.")]
         [Range(0f, 1f)] public float driftSteerInfluence = 0.6f;
+
+        [Header("Drift slip angle (controlled feel)")]
+        [Tooltip("The slip angle (deg between heading and velocity) the drift settles at " +
+                 "with neutral steer. Bigger = more sideways. 20-30 is a good arcade range.")]
+        [Range(5f, 55f)] public float driftTargetAngle = 26f;
+        [Tooltip("How many degrees live steering adds (into the drift) or removes " +
+                 "(countersteer) from the target slip angle at full stick.")]
+        [Range(0f, 30f)] public float driftSteerAngle = 12f;
+        [Tooltip("Hard ceiling on slip angle. The controller never lets the kart exceed this, " +
+                 "so it can't spin out no matter how it's tuned.")]
+        [Range(10f, 70f)] public float driftMaxAngle = 45f;
+        [Tooltip("How quickly the heading converges on the target slip angle (per second). " +
+                 "Higher = snappier drift initiation; lower = lazier, floatier entry.")]
+        [Range(1f, 20f)] public float driftAngleResponse = 8f;
 
         [Tooltip("Ordered low->high. Blue, Orange, Purple by default.")]
         public MiniTurboTier[] miniTurboTiers = new[]

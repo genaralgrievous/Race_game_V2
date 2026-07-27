@@ -33,6 +33,13 @@ namespace RaceGame
         public float driftExitAngle = 22f;             // hysteresis: stop below this
         public float driftMinSpeed = 9f;
 
+        [Header("Traffic avoidance")]
+        public bool avoidTraffic = true;
+        [Tooltip("How far ahead (m) an oncoming car registers as a threat.")]
+        public float dodgeDistance = 24f;
+        [Tooltip("Lateral distance (m) under which a car ahead forces a swerve.")]
+        public float dodgeWidth = 2.8f;
+
         bool _cornering;
         KartItemHolder _holder;
         float _itemTimer;
@@ -58,8 +65,28 @@ namespace RaceGame
             float aimT = myT + lookFrac;
             Vector3 target = path.SamplePosition(aimT) + path.SampleRight(aimT) * lineOffset;
 
-            Vector3 to = target - pos; to.y = 0f;
             Vector3 fwd = transform.forward; fwd.y = 0f;
+
+            // Oncoming traffic: shove the aim point sideways, away from any car about to
+            // cross our nose. Skill-independent — even beginners dodge a bus head-on.
+            if (avoidTraffic)
+            {
+                float dodge = 0f;
+                foreach (var car in TrafficCar.All)
+                {
+                    if (car == null) continue;
+                    Vector3 rel = car.transform.position - pos;
+                    float ahead = Vector3.Dot(rel, fwd);
+                    if (ahead < 2f || ahead > dodgeDistance) continue;
+                    float side = Vector3.Dot(rel, transform.right);
+                    if (Mathf.Abs(side) > dodgeWidth) continue;
+                    // The closer to dead-ahead, the harder the push toward the free side.
+                    dodge += (dodgeWidth - Mathf.Abs(side)) * (side >= 0f ? -1f : 1f);
+                }
+                if (dodge != 0f) target += transform.right * Mathf.Clamp(dodge, -3.2f, 3.2f);
+            }
+
+            Vector3 to = target - pos; to.y = 0f;
             float aimError = Vector3.SignedAngle(fwd, to, Vector3.up);
             s.Steer = Mathf.Clamp(aimError / steerSharpness, -1f, 1f);
 

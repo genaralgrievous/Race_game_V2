@@ -339,9 +339,7 @@ namespace RaceGame
             float yaw;
             if (_phase == DriftPhase.Drifting)
             {
-                float baseDrift = _driftDir * stats.driftTurnRate;
-                float steerMod = k.Steer * stats.turnRate * handlingMult * stats.driftSteerInfluence;
-                yaw = (baseDrift + steerMod) * dt;
+                yaw = DriftYaw(k, dt);
             }
             else
             {
@@ -353,6 +351,41 @@ namespace RaceGame
             }
 
             _rb.MoveRotation(_rb.rotation * Quaternion.AngleAxis(yaw, Vector3.up));
+        }
+
+        /// <summary>
+        /// Closed-loop drift steering. Instead of spinning the body at a fixed rate and
+        /// hoping grip produces a sane slip angle, we pick a *target* slip angle and rotate
+        /// the heading to hold that angle relative to the kart's actual velocity. As the
+        /// velocity curves through the corner the heading tracks it, so the drift sustains
+        /// along the apex; any slip beyond the target is actively corrected, so the kart
+        /// settles at a predictable angle instead of spinning out.
+        /// </summary>
+        float DriftYaw(KartInputState k, float dt)
+        {
+            Vector3 planarVel = new Vector3(_rb.linearVelocity.x, 0f, _rb.linearVelocity.z);
+
+            // Too slow to define a heading yet (drift just started / nearly stopped):
+            // swing toward the drift with a capped rate so an angle can establish.
+            if (planarVel.sqrMagnitude < 1f)
+                return _driftDir * stats.driftTurnRate * dt;
+
+            Vector3 velDir = planarVel.normalized;
+
+            // Target slip angle: base + live steer (into the drift widens, countersteer tightens),
+            // clamped so it can never reach a spin-out.
+            float steerInto = k.Steer * _driftDir;                 // +1 into the drift, -1 countersteer
+            float targetAngle = stats.driftTargetAngle + steerInto * stats.driftSteerAngle;
+            targetAngle = Mathf.Clamp(targetAngle, 0f, stats.driftMaxAngle);
+
+            // Where the nose should point: velocity rotated by the target slip, in the drift's sense.
+            Vector3 desiredFwd = Quaternion.AngleAxis(_driftDir * targetAngle, Vector3.up) * velDir;
+
+            // Rotate the heading toward that target, proportional to error, capped by driftTurnRate.
+            float headingErr = Vector3.SignedAngle(transform.forward, desiredFwd, Vector3.up);
+            float yaw = headingErr * Mathf.Clamp01(stats.driftAngleResponse * handlingMult * dt);
+            float cap = stats.driftTurnRate * dt;
+            return Mathf.Clamp(yaw, -cap, cap);
         }
 
         void ComposeVelocity()
